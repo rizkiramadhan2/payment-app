@@ -3,6 +3,7 @@ package handlers
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -89,7 +90,10 @@ func (h *PaymentHandler) GetPayment(c *gin.Context) {
 
 func (h *PaymentHandler) Callback(c *gin.Context) {
 	provider := c.Param("provider")
+	h.processCallback(c, provider, provider == "binderpay")
+}
 
+func (h *PaymentHandler) processCallback(c *gin.Context, provider string, binderPayResponse bool) {
 	rawBody, err := io.ReadAll(c.Request.Body)
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{
@@ -99,16 +103,13 @@ func (h *PaymentHandler) Callback(c *gin.Context) {
 	}
 
 	headers := map[string]string{}
-
 	for key, values := range c.Request.Header {
 		if len(values) > 0 {
 			headers[key] = values[0]
 		}
 	}
 
-	// This will internally call:
-	// Payment Integration Service
-	// POST /v1/integrations/{provider}/callbacks/verify
+	// The integration service verifies the provider signature and normalizes the payload.
 	err = h.Service.ProcessCallback(
 		c.Request.Context(),
 		provider,
@@ -122,7 +123,28 @@ func (h *PaymentHandler) Callback(c *gin.Context) {
 		return
 	}
 
+	if binderPayResponse {
+		responseCode, responseMessage := binderPayAcknowledgement(rawBody)
+		c.JSON(http.StatusOK, gin.H{
+			"responseCode":    responseCode,
+			"responseMessage": responseMessage,
+		})
+		return
+	}
+
 	c.JSON(http.StatusOK, gin.H{
 		"message": "callback processed",
 	})
+}
+
+func binderPayAcknowledgement(rawBody []byte) (responseCode string, responseMessage string) {
+	var payload struct {
+		OriginalPartnerReferenceNo string `json:"originalPartnerReferenceNo"`
+		LatestTransactionStatus    string `json:"latestTransactionStatus"`
+	}
+	if err := json.Unmarshal(rawBody, &payload); err == nil &&
+		(payload.OriginalPartnerReferenceNo != "" || payload.LatestTransactionStatus != "") {
+		return "2005200", "success"
+	}
+	return "2002500", "Successful"
 }

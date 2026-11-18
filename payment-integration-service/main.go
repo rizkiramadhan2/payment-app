@@ -34,6 +34,22 @@ func main() {
 		),
 	)
 
+	binderPayBaseURL := getEnv("BINDERPAY_BASE_URL", "https://api-sandbox.binderpay.id")
+	binderPayPartnerID := getEnv("BINDERPAY_PARTNER_ID", "")
+	binderPayPrivateKey := getEnv("BINDERPAY_PRIVATE_KEY", "")
+	binderPayCallbackPublicKey := getEnv("BINDERPAY_CALLBACK_PUBLIC_KEY", "")
+	binderPayDefaultVAName := getEnv("BINDERPAY_DEFAULT_VA_NAME", "Payment")
+
+	registry.Register(
+		providers.NewProviderBinderPay(
+			binderPayBaseURL,
+			binderPayPartnerID,
+			binderPayPrivateKey,
+			binderPayCallbackPublicKey,
+			binderPayDefaultVAName,
+		),
+	)
+
 	handler := handlers.NewIntegrationHandler(registry)
 
 	r.GET("/healthz", func(c *gin.Context) {

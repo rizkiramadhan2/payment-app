@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"time"
 
 	"github.com/google/uuid"
@@ -324,7 +323,6 @@ func (s *PaymentService) ProcessCallback(
 		normalized.TrxID,
 		normalized.Amount,
 	)
-	fmt.Println("order_id:", normalized.TrxID, "trx_id:", normalized.TrxID, "amount:", normalized.Amount)
 	if err != nil {
 		_, _ = tx.ExecContext(
 			ctx,
@@ -412,7 +410,7 @@ func (s *PaymentService) ProcessCallback(
 		return tx.Commit()
 	}
 
-	if isFinalStatus(payment.Status) {
+	if isFinalStatus(payment.Status) && !isAllowedFinalStatusTransition(payment.Status, newStatus) {
 		_, _ = tx.ExecContext(
 			ctx,
 			`
@@ -574,6 +572,10 @@ func isFinalStatus(status string) bool {
 	return status == PaymentStatusPaid ||
 		status == PaymentStatusFailed ||
 		status == PaymentStatusRefunded
+}
+
+func isAllowedFinalStatusTransition(currentStatus, newStatus string) bool {
+	return currentStatus == PaymentStatusPaid && newStatus == PaymentStatusRefunded
 }
 
 func mapStatusToEventType(status string) string {

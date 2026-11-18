@@ -72,6 +72,11 @@ services:
       PAKASIR_SERVER_KEY: ${PAKASIR_SERVER_KEY:-dummy-pakasir-server-key}
       MIDTRANS_SERVER_KEY: ${MIDTRANS_SERVER_KEY:-dummy-midtrans-server-key}
       MIDTRANS_BASE_URL: ${MIDTRANS_BASE_URL:-https://api.sandbox.midtrans.com}
+      BINDERPAY_BASE_URL: ${BINDERPAY_BASE_URL:-https://api-sandbox.binderpay.id}
+      BINDERPAY_PARTNER_ID: ${BINDERPAY_PARTNER_ID}
+      BINDERPAY_PRIVATE_KEY: ${BINDERPAY_PRIVATE_KEY}
+      BINDERPAY_CALLBACK_PUBLIC_KEY: ${BINDERPAY_CALLBACK_PUBLIC_KEY}
+      BINDERPAY_DEFAULT_VA_NAME: ${BINDERPAY_DEFAULT_VA_NAME:-Payment}
       ENV: ${ENV}
     depends_on:
       rabbitmq:

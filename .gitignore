@@ -26,6 +26,9 @@ go.work.sum
 !.env.example
 !.env.*.example
 
+# Locally generated BinderPay partner public key
+binderpay-partner-public.pem
+
 # Logs
 *.log
 
