@@ -17,6 +17,7 @@ type CreatePaymentResponse struct {
 	ProviderReferenceID string `json:"provider_reference_id"`
 	Method              string `json:"method"`
 	PaymentURL          string `json:"payment_url"`
+	CallbackURL         string `json:"callback_url,omitempty"`
 	Status              string `json:"status"`
 	TotalAmount         int64  `json:"total_amount,omitempty"`
 	ExpiredAt           string `json:"expired_at,omitempty"`

@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"math"
 	"time"
 
 	"github.com/google/uuid"
@@ -61,6 +63,7 @@ type CreatePaymentOutput struct {
 	Status              string `json:"status"`
 	Method              string `json:"method"`
 	PaymentURL          string `json:"payment_url"`
+	CallbackURL         string `json:"callback_url,omitempty"`
 }
 
 func (s *PaymentService) CreatePayment(
@@ -90,37 +93,21 @@ func (s *PaymentService) CreatePayment(
 	if input.Currency == "" {
 		input.Currency = "IDR"
 	}
+	if input.Provider == "gpay" {
+		if input.Currency != "IDR" || input.Method != "qris" {
+			return nil, errors.New("GPay supports only IDR QRIS payments")
+		}
+		if input.Amount > math.MaxInt64-400 {
+			return nil, errors.New("GPay amount is too large")
+		}
+	}
 
 	trxID := "TRX-" + uuid.New().String()
 	expiresAt := time.Now().Add(30 * time.Minute)
 
-	// 1. Create local payment first as source of truth.
-	_, err := s.DB.ExecContext(
-		ctx,
-		`
-        INSERT INTO payments (
-            trx_id,
-            order_id,
-            user_id,
-            provider,
-            amount,
-            currency,
-            status,
-            expires_at,
-			method
-        )
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-        `,
-		trxID,
-		input.OrderID,
-		input.UserID,
-		input.Provider,
-		input.Amount,
-		input.Currency,
-		PaymentStatusPending,
-		expiresAt,
-		input.Method,
-	)
+	// 1. Create local payment first as source of truth. GPay receives a unique
+	// payable amount by adding an available suffix from 001 through 400.
+	paymentAmount, err := s.createPendingPayment(ctx, trxID, expiresAt, input)
 	if err != nil {
 		return nil, err
 	}
@@ -135,7 +122,7 @@ func (s *PaymentService) CreatePayment(
 			TrxID:       trxID,
 			OrderID:     input.OrderID,
 			UserID:      input.UserID,
-			Amount:      input.Amount,
+			Amount:      paymentAmount,
 			Currency:    input.Currency,
 			Description: input.Description,
 			CallbackURL: callbackURL,
@@ -177,8 +164,12 @@ func (s *PaymentService) CreatePayment(
 		return nil, errors.New("invalid provider response: missing payment_url")
 	}
 
-	// 3. Store provider response.
-	_, err = s.DB.ExecContext(
+	// 3. Store provider response; the nominal is already reserved for GPay.
+	if input.Provider == "gpay" && providerResp.ProviderReferenceID != fmt.Sprintf("%d", paymentAmount) {
+		_, _ = s.DB.ExecContext(ctx, `UPDATE payments SET status = $1, failed_at = NOW(), updated_at = NOW() WHERE trx_id = $2`, PaymentStatusFailed, trxID)
+		return nil, errors.New("GPay provider reference does not match payable amount")
+	}
+	result, err := s.DB.ExecContext(
 		ctx,
 		`
         UPDATE payments
@@ -186,6 +177,7 @@ func (s *PaymentService) CreatePayment(
             payment_url = $2,
             updated_at = NOW()
         WHERE trx_id = $3
+          AND (provider_reference_id IS NULL OR provider_reference_id = $1)
         `,
 		providerResp.ProviderReferenceID,
 		providerResp.PaymentURL,
@@ -194,6 +186,13 @@ func (s *PaymentService) CreatePayment(
 	if err != nil {
 		return nil, err
 	}
+	updated, err := result.RowsAffected()
+	if err != nil {
+		return nil, err
+	}
+	if updated != 1 {
+		return nil, errors.New("provider reference changed while creating payment")
+	}
 
 	return &CreatePaymentOutput{
 		TrxID:               trxID,
@@ -201,12 +200,101 @@ func (s *PaymentService) CreatePayment(
 		UserID:              input.UserID,
 		Provider:            input.Provider,
 		ProviderReferenceID: providerResp.ProviderReferenceID,
-		Amount:              input.Amount,
+		Amount:              paymentAmount,
 		Currency:            input.Currency,
 		Status:              PaymentStatusPending,
 		Method:              input.Method,
 		PaymentURL:          providerResp.PaymentURL,
+		CallbackURL:         providerResp.CallbackURL,
 	}, nil
+}
+
+func (s *PaymentService) createPendingPayment(
+	ctx context.Context,
+	trxID string,
+	expiresAt time.Time,
+	input CreatePaymentInput,
+) (int64, error) {
+	if input.Provider != "gpay" {
+		_, err := s.DB.ExecContext(ctx, `
+			INSERT INTO payments (
+				trx_id, order_id, user_id, provider, amount, currency,
+				status, expires_at, method
+			)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+		`, trxID, input.OrderID, input.UserID, input.Provider, input.Amount,
+			input.Currency, PaymentStatusPending, expiresAt, input.Method)
+		return input.Amount, err
+	}
+
+	tx, err := s.DB.BeginTxx(ctx, &sql.TxOptions{})
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+
+	// Serialize GPay nominal allocation so concurrent requests cannot choose the
+	// same suffix before either transaction commits.
+	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock($1)`, int64(0x47504159)); err != nil {
+		return 0, err
+	}
+
+	// Expired pending QRIS payments no longer reserve a nominal. Keep them in
+	// the five-minute reuse hold below so a late signed callback cannot be
+	// mistaken for a newly created payment immediately after expiration.
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE payments
+		SET status = 'expired', updated_at = NOW()
+		WHERE provider = 'gpay' AND status = $1 AND expires_at <= NOW()
+	`, PaymentStatusPending); err != nil {
+		return 0, err
+	}
+
+	var paymentAmount int64
+	err = tx.GetContext(ctx, &paymentAmount, `
+		SELECT $1::bigint + suffix
+		FROM generate_series(1, 400) AS suffix
+		WHERE NOT EXISTS (
+			SELECT 1
+			FROM payments
+			WHERE provider = 'gpay'
+			  AND status = $2
+			  AND amount = $1::bigint + suffix
+		)
+		AND NOT EXISTS (
+			SELECT 1
+			FROM payments
+			WHERE provider = 'gpay'
+			  AND status <> $2
+			  AND amount = $1::bigint + suffix
+			  AND updated_at > NOW() - INTERVAL '5 minutes'
+		)
+		ORDER BY suffix
+		LIMIT 1
+	`, input.Amount, PaymentStatusPending)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, errors.New("no available GPay unique nominal suffix from 001 to 400")
+	}
+	if err != nil {
+		return 0, err
+	}
+
+	providerReferenceID := fmt.Sprintf("%d", paymentAmount)
+	_, err = tx.ExecContext(ctx, `
+		INSERT INTO payments (
+			trx_id, order_id, user_id, provider, provider_reference_id,
+			requested_amount, amount, currency, status, expires_at, method
+		)
+		VALUES ($1, $2, $3, 'gpay', $4, $5, $6, $7, $8, $9, $10)
+	`, trxID, input.OrderID, input.UserID, providerReferenceID, input.Amount,
+		paymentAmount, input.Currency, PaymentStatusPending, expiresAt, input.Method)
+	if err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return paymentAmount, nil
 }
 
 func (s *PaymentService) GetPayment(
@@ -308,21 +396,26 @@ func (s *PaymentService) ProcessCallback(
 		return err
 	}
 
-	// 3. Lock payment row for idempotency and safe update.
+	// 3. Lock payment row for idempotency and safe update. GPay callbacks
+	// identify a payment by the unique payable nominal rather than the UUID.
 	var payment models.Payment
-
-	err = tx.GetContext(
-		ctx,
-		&payment,
-		`
-        SELECT *
-        FROM payments
-        WHERE (order_id = $1 OR trx_id = $1) AND amount = $2
-        FOR UPDATE
-        `,
-		normalized.TrxID,
-		normalized.Amount,
-	)
+	if provider == "gpay" {
+		err = tx.GetContext(ctx, &payment, `
+			SELECT * FROM payments
+			WHERE provider = 'gpay'
+			  AND provider_reference_id = $1
+			  AND amount = $2
+			  AND ((status = 'pending' AND expires_at > NOW()) OR status = 'completed')
+			ORDER BY CASE WHEN status = 'pending' THEN 0 ELSE 1 END, id DESC
+			LIMIT 1 FOR UPDATE
+		`, normalized.TrxID, normalized.Amount)
+	} else {
+		err = tx.GetContext(ctx, &payment, `
+			SELECT * FROM payments
+			WHERE (order_id = $1 OR trx_id = $1) AND amount = $2
+			FOR UPDATE
+		`, normalized.TrxID, normalized.Amount)
+	}
 	if err != nil {
 		_, _ = tx.ExecContext(
 			ctx,
@@ -337,6 +430,12 @@ func (s *PaymentService) ProcessCallback(
 		)
 
 		return err
+	}
+
+	// The callback's order ID distinguishes a late signed notification from a
+	// newer pending payment that has since reused the same payable nominal.
+	if provider == "gpay" && normalized.OrderID != "" && normalized.OrderID != payment.OrderID {
+		return errors.New("GPay callback order ID mismatch")
 	}
 
 	if payment.Provider != provider {

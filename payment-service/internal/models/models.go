@@ -14,6 +14,7 @@ type Payment struct {
 	Provider            string         `db:"provider" json:"provider"`
 	ProviderReferenceID sql.NullString `db:"provider_reference_id" json:"provider_reference_id"`
 	Amount              int64          `db:"amount" json:"amount"`
+	RequestedAmount     *int64         `db:"requested_amount" json:"requested_amount,omitempty"`
 	Currency            string         `db:"currency" json:"currency"`
 	Status              string         `db:"status" json:"status"`
 	PaymentURL          sql.NullString `db:"payment_url" json:"payment_url"`

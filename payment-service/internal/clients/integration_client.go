@@ -39,6 +39,7 @@ type CreateProviderPaymentResponse struct {
 	Provider            string `json:"provider"`
 	ProviderReferenceID string `json:"provider_reference_id"`
 	PaymentURL          string `json:"payment_url"`
+	CallbackURL         string `json:"callback_url,omitempty"`
 	Status              string `json:"status"`
 }
 
@@ -50,6 +51,7 @@ type VerifyCallbackRequest struct {
 type NormalizedCallback struct {
 	Provider            string `json:"provider"`
 	TrxID               string `json:"trx_id"`
+	OrderID             string `json:"order_id,omitempty"`
 	ProviderReferenceID string `json:"provider_reference_id"`
 	Status              string `json:"status"`
 	Amount              int64  `json:"amount"`

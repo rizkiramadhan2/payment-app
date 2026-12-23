@@ -9,6 +9,7 @@ type Config struct {
 	PaymentIntegrationURL string
 	RabbitMQURL           string
 	RabbitMQExchange      string
+	InternalServiceToken string
 }
 
 func Load() Config {
@@ -19,6 +20,7 @@ func Load() Config {
 		PaymentIntegrationURL: getEnv("PAYMENT_INTEGRATION_URL", "http://localhost:8081"),
 		RabbitMQURL:           getEnv("RABBITMQ_URL", ""),
 		RabbitMQExchange:      getEnv("RABBITMQ_EXCHANGE", ""),
+		InternalServiceToken:  getEnv("INTERNAL_SERVICE_TOKEN", ""),
 	}
 }
 

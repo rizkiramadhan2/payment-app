@@ -3,6 +3,7 @@ package main
 import (
 	"log"
 	"os"
+	"strconv"
 
 	"github.com/gin-contrib/cors"
 	"github.com/gin-gonic/gin"
@@ -50,7 +51,28 @@ func main() {
 		),
 	)
 
-	handler := handlers.NewIntegrationHandler(registry)
+	gpayProvider := providers.NewProviderGPay(
+		getEnv("GPAY_STATIC_QRIS", ""),
+		getEnv("GPAY_PUBLIC_KEY", ""),
+		getEnv("GPAY_PRIVATE_KEY", ""),
+		getEnv("GPAY_PUBLIC_BASE_URL", ""),
+		getEnv("TELEGRAM_BOT_TOKEN", ""),
+		getEnv("TELEGRAM_CHAT_ID", ""),
+		providers.NewPaymentServiceCallbackActionClient(
+			getEnv("PAYMENT_SERVICE_URL", "http://payment-service:8080"),
+			getEnv("INTERNAL_SERVICE_TOKEN", ""),
+		),
+	)
+	if sandbox, err := strconv.ParseBool(getEnv("GPAY_SANDBOX", "false")); err != nil {
+		log.Fatal("invalid GPAY_SANDBOX value: ", err)
+	} else if sandbox {
+		if err := gpayProvider.ConfigureSandbox(); err != nil {
+			log.Fatal("failed to configure GPay sandbox: ", err)
+		}
+	}
+	registry.Register(gpayProvider)
+
+	handler := handlers.NewIntegrationHandler(registry, gpayProvider)
 
 	r.GET("/healthz", func(c *gin.Context) {
 		c.JSON(200, gin.H{
@@ -62,6 +84,9 @@ func main() {
 	v1 := r.Group("/v1")
 
 	v1.POST("/integrations/:provider/payments", handler.CreatePayment)
+	v1.GET("/gpay/actions/:token/send-webhook", handler.ShowGPayWebhookAction)
+	v1.POST("/gpay/actions/:token/send-webhook", handler.SendGPayWebhook)
+	v1.POST("/gpay/sandbox/callbacks/:token/:nominal", handler.SendGPaySandboxCallback)
 
 	// Recommended internal endpoint used by Payment Service.
 	// Payment Service sends headers/body as JSON.

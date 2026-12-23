@@ -37,6 +37,10 @@ func main() {
 	)
 
 	paymentHandler := handlers.NewPaymentHandler(paymentService)
+	callbackActionHandler := handlers.NewCallbackActionHandler(
+		services.NewCallbackActionService(db),
+		cfg.InternalServiceToken,
+	)
 
 	publisher, err := queue.NewPublisher(cfg.RabbitMQURL, cfg.RabbitMQExchange)
 	if err != nil {
@@ -65,6 +69,11 @@ func main() {
 		v1.POST("/payments", paymentHandler.CreatePayment)
 		v1.GET("/payments/:trx_id", paymentHandler.GetPayment)
 		v1.POST("/payments/callbacks/:provider", paymentHandler.Callback)
+
+		callbackActions := v1.Group("/internal/callback-actions/:token", callbackActionHandler.Authorize)
+		callbackActions.PUT("", callbackActionHandler.Create)
+		callbackActions.GET("", callbackActionHandler.Get)
+		callbackActions.POST("", callbackActionHandler.Claim)
 	}
 
 	go func() {

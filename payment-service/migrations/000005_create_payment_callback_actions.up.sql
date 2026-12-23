@@ -1,0 +1,8 @@
+CREATE TABLE payment_callback_actions (
+    id BIGSERIAL PRIMARY KEY,
+    token VARCHAR(100) NOT NULL UNIQUE,
+    trx_id VARCHAR(100) NOT NULL UNIQUE REFERENCES payments(trx_id) ON DELETE CASCADE,
+    consumed_at TIMESTAMPTZ,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
